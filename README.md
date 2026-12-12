@@ -19,7 +19,7 @@ docker compose up --build -d
 | Service | Default URL / Port | Notes |
 |---|---|---|
 | **Frontend UI** | `http://localhost:5173` | React 18 SPA (Nginx + runtime `/env-config.js`) |
-| **Backend API** | `http://localhost:8080` | Health: `http://localhost:8080/health`, Swagger: `http://localhost:8080/swagger` |
+| **Backend API** | `http://localhost:8080` | Health: `http://localhost:8080/health`, Swagger: `http://localhost:8080/swagger` (enabled by default; disable via `Swagger__Enabled=false`) |
 | **PostgreSQL 16** | `localhost:5432` | Database: `ledger_db` (`postgres` / `postgres`) |
 | **Redis 7** | `localhost:6379` | Reference cache, idempotency cache, distributed student locks |
 
@@ -58,6 +58,7 @@ Every infrastructure connection and service endpoint is configurable via environ
 | **Backend** | `ConnectionStrings__Postgres` *(or `POSTGRES_CONNECTION_STRING`)* | `Host=localhost;Port=5432;Database=ledger_db;Username=postgres;Password=postgres` | PostgreSQL connection string (`ConnectionStrings__Postgres` takes precedence, falling back to `POSTGRES_CONNECTION_STRING`, then `appsettings.json`). |
 | **Backend** | `ConnectionStrings__Redis` *(or `REDIS_CONNECTION_STRING`)* | `localhost:6379,abortConnect=false` | Redis connection string (`abortConnect=false` enforced so API boots cleanly even if Redis is starting). |
 | **Backend** | `ASPNETCORE_URLS` | `http://localhost:8080` | Kestrel listen address (`http://+:8080` inside Docker). |
+| **Backend** | `Swagger__Enabled` | `true` | Enables `/swagger` UI in both local and Docker runs; set `false` to disable on public ingress. |
 | **Frontend** | `VITE_API_BASE_URL` | `http://localhost:8080` | Backend API base URL. Supported **both** at Vite dev/build time (`import.meta.env.VITE_API_BASE_URL`) **and** at Docker container runtime via `/docker-entrypoint.d/40-env-config.sh` writing `/env-config.js` (`window.__LEDGER_CONFIG__`) without rebuilding the image. |
 | **Compose** | `BACKEND_PORT` / `FRONTEND_PORT` | `8080` / `5173` | Host port mappings for `docker-compose.yml`. |
 | **Load Test** | `BASE_URL` / `CONCURRENCY` | `http://localhost:8080` / `40` | Target backend URL and parallel worker count for `scripts/load-test.mjs`. |
@@ -78,7 +79,7 @@ Every infrastructure connection and service endpoint is configurable via environ
 │   │   └── Ledger.Api/             # REST controllers, global exception -> { error, code } middleware, DI & auto-migrate
 │   └── tests/
 │       ├── Ledger.UnitTests/       # 41 domain unit tests (rounding, penny allocation, snapshots, receipts, UTC+6)
-│       └── Ledger.IntegrationTests/# 14 live Postgres + Redis concurrency, idempotency, and reporting tests
+│       └── Ledger.IntegrationTests/# 15 live Postgres + Redis concurrency, idempotency, and reporting tests
 ├── frontend/
 │   ├── Dockerfile                  # Multi-stage Node 20 -> Nginx SPA with runtime /env-config.js injection
 │   ├── nginx.conf
@@ -118,7 +119,7 @@ All error responses return a consistent JSON envelope `{ "error": "Human-readabl
 
 ---
 
-## Running Automated Tests (55 Tests)
+## Running Automated Tests (56 Tests)
 
 Ensure PostgreSQL and Redis are running (integration tests use an isolated `ledger_test` database and Redis DB `1` so development data in `ledger_db` is untouched):
 
@@ -128,7 +129,7 @@ dotnet test backend/Ledger.sln -warnaserror
 ```
 
 - **41 Unit Tests (`Ledger.UnitTests`):** Half-up `.5` rounding (`87.5 -> 88`, `88.5 -> 89` avoiding Banker's rounding), `> 2` decimal rejection, multi-course penny allocation (`103 + 103 @ 15% -> 31 discount, 175 payable`), snapshot isolation on `Course.UpdateFee`, 10-digit receipt bounds, and `Asia/Dhaka` UTC day-range boundaries.
-- **14 Integration Tests (`Ledger.IntegrationTests`):** 50-parallel-cashier overpayment guard (`4 x 201`, `46 x 422`), 20 parallel valid + 10 parallel invalid payments verifying contiguous `0000001..0000020` receipts with zero gaps, simultaneous payment + reversal deadlock safety, idempotency replay, `Asia/Dhaka` midnight cutoffs, historical daily report immutability on cross-day/cross-branch reversals, and branch program-wise due aggregation.
+- **15 Integration Tests (`Ledger.IntegrationTests`):** 50-parallel-cashier overpayment guard (`4 x 201`, `46 x 422`), 20 parallel valid + 10 parallel invalid payments verifying contiguous `0000001..0000020` receipts with zero gaps, simultaneous payment + reversal deadlock safety, 10-way concurrent duplicate `Idempotency-Key` enrollment replay, payment/reversal idempotency replay, `Asia/Dhaka` midnight cutoffs, historical daily report immutability on cross-day/cross-branch reversals, and branch program-wise due aggregation.
 
 ---
 
