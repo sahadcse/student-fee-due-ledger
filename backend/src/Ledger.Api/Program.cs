@@ -1,8 +1,10 @@
+using System.Net.Sockets;
 using Ledger.Api.Middleware;
 using Ledger.Infrastructure;
 using Ledger.Infrastructure.Persistence;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
+using Npgsql;
 
 var builder = WebApplication.CreateBuilder(args);
 
@@ -40,7 +42,7 @@ var app = builder.Build();
 app.UseMiddleware<ExceptionHandlingMiddleware>();
 app.UseCors();
 
-if (app.Environment.IsDevelopment())
+if (app.Configuration.GetValue("Swagger:Enabled", true))
 {
     app.UseSwagger();
     app.UseSwaggerUI();
@@ -49,7 +51,31 @@ if (app.Environment.IsDevelopment())
 using (var scope = app.Services.CreateScope())
 {
     var db = scope.ServiceProvider.GetRequiredService<LedgerDbContext>();
-    await db.Database.MigrateAsync();
+    var logger = scope.ServiceProvider.GetRequiredService<ILoggerFactory>().CreateLogger("DatabaseMigration");
+    const int maxAttempts = 8;
+
+    for (var attempt = 1; ; attempt++)
+    {
+        try
+        {
+            await db.Database.MigrateAsync();
+            break;
+        }
+        catch (Exception ex) when (
+            attempt < maxAttempts &&
+            (ex is NpgsqlException or TimeoutException or SocketException ||
+             ex.InnerException is NpgsqlException or TimeoutException or SocketException))
+        {
+            var delayMs = Math.Min(500 * (1 << (attempt - 1)), 3000);
+            logger.LogWarning(
+                ex,
+                "Database migration attempt {Attempt}/{MaxAttempts} hit a transient startup fault; retrying in {DelayMs}ms...",
+                attempt,
+                maxAttempts,
+                delayMs);
+            await Task.Delay(delayMs);
+        }
+    }
 }
 
 app.MapGet("/health", () => Results.Ok(new { status = "ok" }));

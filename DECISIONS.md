@@ -77,12 +77,24 @@ This document records how specification ambiguities were resolved, the engineeri
 - **Case-Insensitive Uniqueness:** Branch names, program names, and `(program_id, name)` course names use PostgreSQL `citext` unique indexes (`409 Conflict`).
 - **Defense-in-Depth UI Double-Click Protection:** Mutation forms combine a synchronous `useRef<boolean>` lock (blocking sub-5ms double clicks before React state re-renders), disabled button state, and a sticky `Idempotency-Key` header rotated only upon success or input modification.
 - **Browser-Timezone Independence & Runtime API URL:** All frontend timestamps format explicitly with `timeZone: 'Asia/Dhaka'`, `datetime-local` payment inputs append `+06:00` directly, and `VITE_API_BASE_URL` works both at Vite build/dev time and at Docker container startup via `/env-config.js`.
+- **Repeat Mobile Enrollments & 100% Discount (`0` Payable) Edge Cases:**
+  - `students.mobile` is non-uniquely indexed (`ix_students_mobile`) for fast lookup rather than constrained `UNIQUE`, because siblings frequently share a guardian's mobile number and returning alumni legitimately enroll across multiple batch programs (the domain explicitly models alumni/previous-batch discounts).
+  - `100%` scholarship enrollments (`discountPercent = 100` -> `totalPayable = 0`, `due = 0`) are supported end-to-end; any payment attempt against `0` due deterministically rejects with `422 Unprocessable Entity` and disables the UI payment collection form.
 
 ---
 
-## 8. What We Would Change for Large-Scale Production
+## 8. Pragmatic Vertical-Slice Controllers + Rich Domain Model (SOLID Trade-Off)
+
+- All financial and domain invariants (`FeeCalculator`, `ReceiptNumberFormatter`, `DhakaTime`, `Student.Enroll`, `Course.UpdateFee`, `Payment.Create`, `Payment.Reverse`, `BranchReceiptCounter.Next`) are strictly encapsulated inside a zero-dependency `Ledger.Domain` assembly.
+- `Ledger.Application` intentionally exposes only cross-cutting infrastructure ports (`ICacheService`, `IDistributedLockService`, `IIdempotencyService`), while API controllers orchestrate `LedgerDbContext` directly per endpoint slice rather than wrapping EF Core (`DbContext` is already a Unit-of-Work + Repository) in pass-through `IRepository<T>` abstractions or MediatR handler indirection.
+- **Why:** In a concurrency-critical financial ledger, keeping explicit PostgreSQL transaction boundaries, deterministic `SELECT ... FOR UPDATE` row-lock ordering, `pg_advisory_xact_lock`, and `.AsNoTracking()` SQL scalar projections directly visible inside each vertical endpoint slice eliminates leaky abstraction bugs and makes lock ordering 100% auditable, while remaining straightforward to extract into dedicated command/query handlers if orchestration complexity grows.
+
+---
+
+## 9. What We Would Change for Large-Scale Production
 
 1. **Authentication, RBAC & Maker-Checker Controls:** Add OIDC/JWT authentication binding cashiers to authorized branches, require supervisor dual-control approval for cross-day reversals, and record `created_by_user_id` / `approved_by_user_id` on every ledger entry.
 2. **Keyset / Cursor Pagination:** Add cursor pagination and date-range filters on `GET /students`, student payment histories, and daily collection line items once datasets grow beyond tens of thousands of rows.
 3. **Read Replicas & Partitioning:** Route read-heavy reporting endpoints (`collections`, `due-report`) to PostgreSQL read replicas and range-partition `payments` by `received_at` month at multi-million-row scale.
 4. **Observability & Disaster Recovery:** Export OpenTelemetry traces and Prometheus histograms (branch counter lock wait time, Redis hit/miss/fallback counters), structured JSON logs with correlation IDs, and automated PostgreSQL continuous WAL archiving (PITR).
+5. **Production Deployment Hardening:** Startup `db.Database.MigrateAsync()` uses a bounded transient-fault retry loop for single-command `docker compose up` evaluation ergonomics; in a multi-replica production cluster, schema migrations would execute in an isolated CI/CD pre-deploy job before rolling pods, and `/swagger` would be disabled (`Swagger__Enabled=false`) on public ingress.

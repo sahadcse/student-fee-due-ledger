@@ -142,4 +142,43 @@ public class StudentApiTests(ApiFactory factory)
         var (_, list) = await _client.SendJson(HttpMethod.Get, $"/students?search={Uri.EscapeDataString(body.name)}");
         list.GetArrayLength().Should().Be(1);
     }
+
+    [Fact]
+    public async Task Enroll_ConcurrentDuplicateIdempotencyKey_CreatesSingleStudentAndReplays201()
+    {
+        var branchId = await CreateBranch();
+        var (programId, courseIds) = await CreateProgram(1_500);
+        var key = "conc-idem-" + Http.Unique();
+        var mobile = "019" + Random.Shared.Next(10_000_000, 99_999_999);
+        var body = new
+        {
+            branchId,
+            programId,
+            courseIds,
+            name = "ConcIdem " + Http.Unique(),
+            mobile,
+            discountPercent = 10m
+        };
+        var headers = new Dictionary<string, string> { ["Idempotency-Key"] = key };
+
+        using var barrier = new SemaphoreSlim(0, 10);
+        var tasks = Enumerable.Range(0, 10).Select(async _ =>
+        {
+            await barrier.WaitAsync();
+            return await _client.SendJson(HttpMethod.Post, "/students", body, headers);
+        }).ToArray();
+
+        barrier.Release(10);
+        var results = await Task.WhenAll(tasks);
+
+        results.Should().AllSatisfy(r => r.Response.StatusCode.Should().Be(HttpStatusCode.Created));
+
+        var distinctIds = results.Select(r => r.Body.GetProperty("id").GetGuid()).Distinct().ToList();
+        distinctIds.Should().HaveCount(1);
+
+        var (searchRes, list) = await _client.SendJson(HttpMethod.Get, $"/students?search={mobile}");
+        searchRes.StatusCode.Should().Be(HttpStatusCode.OK);
+        list.GetArrayLength().Should().Be(1);
+        list[0].GetProperty("id").GetGuid().Should().Be(distinctIds[0]);
+    }
 }

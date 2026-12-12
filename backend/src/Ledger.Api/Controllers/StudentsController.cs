@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 using Ledger.Application.Interfaces;
@@ -57,6 +58,8 @@ public partial class StudentsController(
 {
     private const string IdempotencyScope = "students:create";
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
+    private static readonly TimeSpan IdempotencyLockExpiry = TimeSpan.FromSeconds(30);
+    private static readonly TimeSpan IdempotencyLockWaitTimeout = TimeSpan.FromSeconds(5);
 
     [GeneratedRegex(@"^\+?\d{10,15}$")]
     private static partial Regex MobileRegex();
@@ -74,10 +77,9 @@ public partial class StudentsController(
         var stored = await idempotency.GetAsync(IdempotencyScope, key, ct);
         if (stored is not null) return Replay(stored);
 
-        await using var guard = await locks.TryAcquireLockAsync($"idem:{IdempotencyScope}:{key}", TimeSpan.FromSeconds(30), ct)
-            ?? throw new DomainConflictException("A request with this Idempotency-Key is already being processed.");
+        await using var guard = await AcquireIdempotencyLockAsync(key, ct);
 
-        // Another request may have finished while we waited for the lock.
+        // Re-check inside the acquired lock in case a concurrent identical request just populated the cache.
         stored = await idempotency.GetAsync(IdempotencyScope, key, ct);
         if (stored is not null) return Replay(stored);
 
@@ -88,6 +90,25 @@ public partial class StudentsController(
                 JsonSerializer.Serialize(created.Value, JsonOptions), ct);
         }
         return result;
+    }
+
+    private async Task<IAsyncDisposable> AcquireIdempotencyLockAsync(string key, CancellationToken ct)
+    {
+        var resourceKey = $"idem:{IdempotencyScope}:{key}";
+        var start = Stopwatch.GetTimestamp();
+
+        while (true)
+        {
+            ct.ThrowIfCancellationRequested();
+            var handle = await locks.TryAcquireLockAsync(resourceKey, IdempotencyLockExpiry, ct);
+            if (handle is not null)
+                return handle;
+
+            if (Stopwatch.GetElapsedTime(start) >= IdempotencyLockWaitTimeout)
+                throw new DomainConflictException("A request with this Idempotency-Key is already being processed.");
+
+            await Task.Delay(Random.Shared.Next(25, 55), ct);
+        }
     }
 
     private ContentResult Replay(IdempotentResponse stored) => new()
