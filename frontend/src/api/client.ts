@@ -16,8 +16,15 @@ import type {
   StudentListItemDto,
 } from './types';
 
+const runtimeApiUrl =
+  typeof window !== 'undefined'
+    ? window.__LEDGER_CONFIG__?.VITE_API_BASE_URL?.trim()
+    : undefined;
+
 export const API_BASE_URL = (
-  import.meta.env.VITE_API_BASE_URL?.trim() || 'http://localhost:8080'
+  runtimeApiUrl ||
+  import.meta.env.VITE_API_BASE_URL?.trim() ||
+  'http://localhost:8080'
 ).replace(/\/+$/, '');
 
 export class ApiError extends Error {
